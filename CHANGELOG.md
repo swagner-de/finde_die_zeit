@@ -2,6 +2,18 @@
 
 <!-- version list -->
 
+## [2.1.3](https://github.com/swagner-de/finde_die_zeit/compare/v2.1.2...v2.1.3) (2026-12-12)
+
+
+### Fixes
+
+* replace removed ePaper HTML scraping with the editions.json API ([c1e22a3](https://github.com/swagner-de/finde_die_zeit/commit/c1e22a3a685b494e03d7a99943311966ac6c5f14))
+
+
+### Dependencies
+
+* **deps:** bump pinned base image digests ([e8ce27b](https://github.com/swagner-de/finde_die_zeit/commit/e8ce27be19e7363c724348208bb21ebdfdb0890b))
+
 ## [2.1.2](https://github.com/swagner-de/finde_die_zeit/compare/v2.1.1...v2.1.2) (2026-11-05)
 
 
