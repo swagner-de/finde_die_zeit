@@ -27,8 +27,13 @@ handler.setFormatter(formatter)
 LOG.addHandler(handler)
 
 ALLOWED_FORMATS = ["pdf", "epub"]
-CURRENT_RELEASE_URL_BUTTON_TEXT = "ZUR AKTUELLEN AUSGABE"
-RELEASE_NAME_PREFIX = "DIE ZEIT"
+
+# The ePaper site is a Flutter app now; there is no server-rendered HTML left to
+# scrape. These are the endpoints its web build talks to: APP_API_BASE_URL from
+# the compiled app, and the publication id of DIE ZEIT from the app's
+# customer-config.json ("share.publicationSlugs").
+API_BASE_URL = "https://zeit-assets.prepublic-edition.de/data"
+PUBLICATION_ID = "ZEI"
 
 TERMINATE = Event()
 
@@ -103,109 +108,143 @@ def login(username: str, password: str, anti_captcha_api_key: str):
     return session
 
 
-def get_release(session: requests.Session, release: int):
-    url = "https://epaper.zeit.de/abo/diezeit"
-    search_results = session.get(url)
-
-    page = html.fromstring(search_results.text)
-    xpath_release_name = f'*[starts-with(text(), "{RELEASE_NAME_PREFIX}")]/text()'
-
-    def found_not_one(result, error_msg, unique=False):
-        if unique:
-            result = set(result)
-        if not result:
-            LOG.error(f"Could not find {error_msg}")
-            sys.exit(1)
-        if len(result) > 1:
-            LOG.error(f"Found multiple {error_msg}")
-            sys.exit(1)
-        return result.pop()
-
-    if release == 0:
-        xpath_current_release_div = f'//div[a[contains(text(), "{CURRENT_RELEASE_URL_BUTTON_TEXT}")]]'
-        current_release_div = page.xpath(xpath_current_release_div)
-        current_release_div = found_not_one(
-            current_release_div, f"<div> with <a> containing text {xpath_current_release_div}"
-        )
-
-        current_release_url = found_not_one(
-            current_release_div.xpath("./a/@href"), "a/href in <div> of current release", unique=True
-        )
-
-        current_release_name = found_not_one(
-            current_release_div.xpath(f".//{xpath_release_name}"),
-            f"{xpath_release_name} in <div> of current release",
-            unique=True,
-        )
-        return current_release_url, current_release_name
-
-    raise NotImplementedError("Previous release not implemented yet")
-
-
-def check_logged_in(session: requests.Session) -> bool:
-    """Check if the session is logged in by looking for the zeit_sso_session cookie"""
-
-    if not any(c.startswith("zeit_sso_session") for c in session.cookies.get_dict().keys()):
-        LOG.info("No zeit_sso_session cookie found, not logged in")
-        return False
+def _parse_timestamp(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
     try:
-        # Do not follow redirects: a stale session cookie makes epaper.zeit.de
-        # bounce to the SSO login (which bounces back), so a redirect here is
-        # itself the "not logged in" signal. Detecting it up front avoids the
-        # 30-redirect loop that otherwise raises TooManyRedirects and crashes
-        # the process. The except is a fallback for transient network errors.
-        response = session.get("https://epaper.zeit.de", allow_redirects=False)
-    except requests.exceptions.RequestException as e:
-        LOG.info(f"Failed to verify login against https://epaper.zeit.de, treating as not logged in: {e}")
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError):
+        LOG.debug(f"Could not parse timestamp {value!r}")
+        return None
+
+
+def get_editions(session: requests.Session) -> List[Dict[str, Any]]:
+    """Fetch the edition index, newest edition first.
+
+    The index is public - only the epub itself is gated by the SSO session - so
+    this also works before logging in.
+    """
+    url = f"{API_BASE_URL}/publications/{PUBLICATION_ID}/editions.json"
+    response = session.get(url)
+    if response.status_code != 200:
+        LOG.error(f"Could not fetch edition index {url}: HTTP {response.status_code} {response.reason}")
+        sys.exit(1)
+    try:
+        index = response.json()
+    except ValueError as e:
+        LOG.error(f"Edition index {url} did not return valid JSON: {e}")
+        sys.exit(1)
+    if not isinstance(index, dict):
+        LOG.error(f"Edition index {url} returned {type(index).__name__}, expected a JSON object")
+        sys.exit(1)
+
+    now = datetime.now(timezone.utc)
+    editions = []
+    for key, edition in index.items():
+        # The index also carries meta entries such as "_archives", which points
+        # at the per-year indices instead of describing an edition.
+        if not isinstance(edition, dict) or not edition.get("epubLink"):
+            LOG.debug(f"Skipping index entry {key!r}: no epubLink")
+            continue
+        if edition.get("unpublish"):
+            LOG.debug(f"Skipping edition {key!r}: marked as unpublished")
+            continue
+        published = _parse_timestamp(edition.get("publishingDate"))
+        if published is None:
+            LOG.debug(f"Skipping edition {key!r}: no usable publishingDate")
+            continue
+        if published > now:
+            LOG.debug(f"Skipping edition {key!r}: publishingDate {published.isoformat()} is in the future")
+            continue
+        expires = _parse_timestamp(edition.get("expires"))
+        if expires is not None and expires < now:
+            LOG.debug(f"Skipping edition {key!r}: expired at {expires.isoformat()}")
+            continue
+        editions.append(edition)
+
+    if not editions:
+        LOG.error(f"Edition index {url} contained no published editions")
+        sys.exit(1)
+
+    editions.sort(key=lambda e: _parse_timestamp(e["publishingDate"]), reverse=True)
+    LOG.debug(f"Found {len(editions)} published editions, newest is {editions[0].get('id')}")
+    return editions
+
+
+def release_name(edition: Dict[str, Any]) -> str:
+    """Build the release name, e.g. "DIE ZEIT 54/2026"."""
+    name = edition.get("name") or "DIE ZEIT"
+    issue_name = edition.get("issueName")
+    if not issue_name:
+        LOG.error(f"Edition {edition.get('id')} has no issueName, cannot build a release name")
+        sys.exit(1)
+    return f"{name} {issue_name}"
+
+
+def get_release(session: requests.Session, release: int) -> Dict[str, Any]:
+    """Return the edition metadata of the nth release counted back from the current one."""
+    editions = get_editions(session)
+    release = release or 0
+    if release >= len(editions):
+        LOG.error(f"Requested {release} releases back, but the edition index only holds {len(editions)} editions")
+        sys.exit(1)
+    edition = editions[release]
+    LOG.info(
+        f"Selected release {release_name(edition)} (id {edition.get('id')}, published {edition.get('publishingDate')})"
+    )
+    return edition
+
+
+def check_logged_in(session: requests.Session, edition: Dict[str, Any]) -> bool:
+    """Check whether the restored session still has access to the ePaper download."""
+
+    # Cheap precondition only. The cookie that actually authorises the download
+    # is zeit_sso_201501, not zeit_sso_session*, so match on the shared prefix
+    # rather than re-logging in (and paying for a captcha) over the wrong name.
+    if not any(c.startswith("zeit_sso") for c in session.cookies.get_dict().keys()):
+        LOG.info("No zeit_sso cookie found, not logged in")
         return False
-    if response.is_redirect:
-        LOG.info(
-            f"https://epaper.zeit.de redirected to {response.headers.get('Location')}, session expired, not logged in"
-        )
+
+    url = edition["epubLink"]
+    try:
+        # The edition index is public, so the epub download itself is the only
+        # honest probe: media-delivery.zeit.de answers 401 without a valid SSO
+        # session and 200 with one. HEAD keeps it to a single cheap request.
+        response = session.head(url, allow_redirects=True)
+    except requests.exceptions.RequestException as e:
+        LOG.info(f"Failed to verify login against {url}, treating as not logged in: {e}")
         return False
     if response.status_code == 200:
-        LOG.info("Tried to access https://epaper.zeit.de, got 200 OK")
-        page = html.fromstring(response.text)
-        xpath_current_release_div = f'//div[a[contains(text(), "{CURRENT_RELEASE_URL_BUTTON_TEXT}")]]'
-        current_release_div = page.xpath(xpath_current_release_div)
-        if not current_release_div:
-            LOG.info(
-                f'Got 200 when verifying login, but could not find current release div with xpath "{xpath_current_release_div}"'
-            )
-            return False
+        LOG.info("Session is still valid")
         return True
-    LOG.debug(f"Tried to access https://epaper.zeit.de, got {response.status_code} {response.reason}")
+    if response.status_code in (401, 403):
+        LOG.info(f"Got HTTP {response.status_code} for the ePaper download, session expired, not logged in")
+        return False
+    LOG.info(
+        f"Unexpected HTTP {response.status_code} {response.reason} when verifying the session, "
+        f"treating as not logged in"
+    )
     return False
 
 
-def get_download_urls(session: requests.Session, release_home_url: str, formats: List[str]) -> Dict[str, str]:
-    base_url = "https://epaper.zeit.de"
-    resp = session.get(f"{base_url}{release_home_url}")
-    page = html.fromstring(resp.text)
-    download_buttons_xpath = '//div[@class="download-buttons"]/a'
-    download_buttons = page.xpath(download_buttons_xpath)
-    if not download_buttons:
-        LOG.error(f'Could not find any download buttons with xpath "{download_buttons_xpath}"')
-        sys.exit(1)
-
+def get_download_urls(edition: Dict[str, Any], formats: List[str]) -> Dict[str, str]:
     url_map = dict()
-    for button in download_buttons:
-        for format in formats:
-            if format in button.text.lower():
-                LOG.debug(f"Found download button for format {format}")
-                url = button.attrib["href"]
-                if url.startswith("http"):
-                    url_map[format] = url
-                else:
-                    url_map[format] = f"{base_url}{url}"
-
     for format in formats:
-        if format not in url_map:
+        if format == "epub":
+            url_map[format] = edition["epubLink"]
+        elif format == "pdf":
+            # The edition PDF is listed in the index but answers 403 even with a
+            # valid subscriber session, matching "pdfDownloadEnabled": false in
+            # the ePaper app's own config. There is no working PDF source left.
             LOG.error(
-                f"Could not find download button for format {format}. "
-                f"Looked for {format} in button text "
-                f"{', '.join(x.text.lower().strip() for x in download_buttons)}"
+                "PDF downloads are no longer offered by the DIE ZEIT ePaper backend, only --format epub still works"
             )
+        else:
+            LOG.error(f"Unknown format {format}")
+
+    if not url_map:
+        LOG.error(f"None of the requested formats ({', '.join(formats)}) can be downloaded")
+        sys.exit(1)
 
     LOG.debug(f"Found download URLs {url_map}")
     return url_map
@@ -222,7 +261,8 @@ def fetch_file(session: requests.Session, url: str, release_name: str, format: s
     response = session.get(url=url, stream=True)
 
     if response.status_code != 200:
-        return False
+        LOG.error(f"Downloading {url} failed with HTTP {response.status_code} {response.reason}")
+        return None
     with local_file.open("wb") as f:
         for chunk in response.iter_content(chunk_size=1024):
             if chunk:  # filter out keep-alive new chunks
@@ -358,7 +398,7 @@ def group(ctx, **kwargs):
 )
 @click.option(
     "--session-file",
-    type=click.Path(dir_okay=False, file_okay=True),
+    type=click.Path(dir_okay=False, file_okay=True, path_type=Path),
     required=False,
     help="Path to session file, will be created if not exists",
 )
@@ -396,26 +436,44 @@ def _download(
         cookies = data.get("cookies", {})
         session.cookies.update(requests.utils.cookiejar_from_dict(cookies))
         session.headers.update(headers)
+    else:
+        session.headers.update({"User-Agent": UserAgent().random})
 
-    if not restored_session or not check_logged_in(session):
+    # The edition index needs no session, so pick the release first: it gives
+    # check_logged_in() a URL to probe and avoids a login when nothing is new.
+    edition = get_release(session, previous_release)
+    name = release_name(edition)
+
+    if not restored_session or not check_logged_in(session, edition):
         LOG.info("Session not restored or not logged in, logging in now")
         if restored_session:
             session_file.unlink()
         session = login(email, password, anti_captcha_api_key)
+        # Persist right away: every step below can fail, and an unsaved session
+        # means the next run pays for another captcha solve.
+        save_session(session, session_file)
 
-    release_url, release_name = get_release(session, previous_release)
-    download_urls = get_download_urls(session, release_url, format)
+    download_urls = get_download_urls(edition, format)
     local_filenames = [
-        fetch_file(session, url, release_name, format, library_path) for format, url in download_urls.items()
-    ]
-    if session_file:
-        LOG.info(f"Saving session to {session_file}")
-        yaml_data = yaml.safe_dump(
-            {"headers": dict(session.headers), "cookies": dict(requests.utils.dict_from_cookiejar(session.cookies))}
+        local_file
+        for local_file in (
+            fetch_file(session, url, name, format, library_path) for format, url in download_urls.items()
         )
-        with session_file.open("wb") as f:
-            f.write(yaml_data.encode())
+        if local_file
+    ]
+    save_session(session, session_file)
     return local_filenames
+
+
+def save_session(session: requests.Session, session_file: Optional[Path]):
+    if not session_file:
+        return
+    LOG.info(f"Saving session to {session_file}")
+    yaml_data = yaml.safe_dump(
+        {"headers": dict(session.headers), "cookies": dict(requests.utils.dict_from_cookiejar(session.cookies))}
+    )
+    with session_file.open("wb") as f:
+        f.write(yaml_data.encode())
 
 
 def sig_received(signo, _frame):
