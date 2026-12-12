@@ -1,12 +1,12 @@
 # finde_die_zeit
 
-Automatically download [DIE ZEIT](https://www.zeit.de/) ePaper editions (PDF/EPUB) and optionally send them to your email or Kindle.
+Automatically download [DIE ZEIT](https://www.zeit.de/) ePaper editions (EPUB) and optionally send them to your email or Kindle.
 
 Requires a DIE ZEIT Premium/Digital subscription and an [anti-captcha.com](https://anti-captcha.com/) API key for automated login.
 
 ## Features
 
-- Downloads the current DIE ZEIT ePaper in PDF and/or EPUB format
+- Downloads the current DIE ZEIT ePaper in EPUB format
 - Sends downloads via email (e.g. to Kindle)
 - Tracks sent files to avoid duplicates
 - Polls for new releases on a configurable interval
@@ -92,12 +92,19 @@ python finde_die_zeit.py [global options] wait-for-next-release-and-send [option
 |---|---|
 | `--email EMAIL` | DIE ZEIT account email |
 | `--password PASS` | DIE ZEIT account password |
-| `--format FORMAT` | `pdf` and/or `epub` (repeatable) |
+| `--format FORMAT` | `epub` (repeatable). `pdf` is accepted but no longer available, see [Formats](#formats) |
 | `--log-level LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 | `--library-path PATH` | Download directory (default: `Die_Zeit`) |
 | `--anti-captcha-api-key KEY` | [anti-captcha.com](https://anti-captcha.com/) API key |
 
 All options can be set via environment variables with the `FINDE_DIE_ZEIT_` prefix (e.g. `FINDE_DIE_ZEIT_EMAIL`).
+
+### Formats
+
+Only `epub` can be downloaded. DIE ZEIT's ePaper backend still lists an edition PDF, but it
+answers `HTTP 403` even for an authenticated subscriber, matching the `"pdfDownloadEnabled": false`
+flag in their own ePaper app config. `--format pdf` therefore logs an error and is skipped; if
+`pdf` is the only requested format the run exits non-zero.
 
 ## Docker Compose
 
