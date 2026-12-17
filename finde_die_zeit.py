@@ -347,7 +347,10 @@ def send_email_if_not_done_already(
             add_sent(file.name, recipient, history_file)
 
 
-@click.group()
+# The prefix lives here rather than only in the __main__ call below: the
+# installed console script calls group() directly, so anything passed at
+# __main__ never applies to the entrypoint the container actually runs.
+@click.group(context_settings={"auto_envvar_prefix": "FINDE_DIE_ZEIT"})
 @click.option("--email", type=str, required=True, help="Email of your Zeit Premium account")
 @click.option("--password", type=str, required=True, help="Password")
 @click.option(
@@ -558,4 +561,4 @@ def wait_for_next_release_and_send(ctx, interval: int, **kwargs):
 
 
 if __name__ == "__main__":
-    group(auto_envvar_prefix="FINDE_DIE_ZEIT")
+    group()
