@@ -2,6 +2,13 @@
 
 <!-- version list -->
 
+## [2.1.4](https://github.com/swagner-de/finde_die_zeit/compare/v2.1.3...v2.1.4) (2026-12-17)
+
+
+### Fixes
+
+* restore env var config for the installed console script ([#48](https://github.com/swagner-de/finde_die_zeit/issues/48)) ([396187c](https://github.com/swagner-de/finde_die_zeit/commit/396187c11351624e61f6e0de03bf6c4c62a85bc4))
+
 ## [2.1.3](https://github.com/swagner-de/finde_die_zeit/compare/v2.1.2...v2.1.3) (2026-12-12)
 
 
