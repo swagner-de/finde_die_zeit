@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5](https://github.com/swagner-de/finde_die_zeit/compare/chart-v0.1.4...chart-v0.1.5) (2026-12-17)
+
+
+### Dependencies
+
+* **deps:** update ghcr.io/swagner-de/finde_die_zeit docker tag to v2.1.4 ([#50](https://github.com/swagner-de/finde_die_zeit/issues/50)) ([3cbf3aa](https://github.com/swagner-de/finde_die_zeit/commit/3cbf3aadc5f500a9b33dc6599d186cb9fd4bce54))
+
 ## [0.1.4](https://github.com/swagner-de/finde_die_zeit/compare/chart-v0.1.3...chart-v0.1.4) (2026-12-15)
 
 
