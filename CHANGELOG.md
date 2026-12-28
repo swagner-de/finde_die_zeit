@@ -2,6 +2,13 @@
 
 <!-- version list -->
 
+## [2.1.5](https://github.com/swagner-de/finde_die_zeit/compare/v2.1.4...v2.1.5) (2026-12-28)
+
+
+### Dependencies
+
+* **deps:** update debian:13-slim docker digest to faa19aa ([#52](https://github.com/swagner-de/finde_die_zeit/issues/52)) ([192849f](https://github.com/swagner-de/finde_die_zeit/commit/192849f4c3a04a7463da01337bf0d9788240ef3f))
+
 ## [2.1.4](https://github.com/swagner-de/finde_die_zeit/compare/v2.1.3...v2.1.4) (2026-12-17)
 
 
